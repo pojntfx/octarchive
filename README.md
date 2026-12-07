@@ -194,6 +194,8 @@ Usage of octarchive:
         GitHub/Forgejo API endpoint to use (can also be set using the FORGE_API env variable) (default "https://api.github.com/")
   -concurrency int
         Maximum amount of repositories to clone concurrently (default 24)
+  -dry-run
+        Do everything except clone the repos
   -dst string
         Base directory to clone repos into (default "/home/pojntfx/.local/share/octarchive")
   -fresh

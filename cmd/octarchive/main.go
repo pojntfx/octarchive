@@ -78,6 +78,7 @@ func main() {
 	dst := flag.String("dst", filepath.Join(xdg.DataHome, "octarchive"), "Base directory to clone repos into")
 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
+	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
 	concurrency := flag.Int("concurrency", runtime.NumCPU(), "Maximum amount of repositories to clone concurrently")
 	shallow := flag.Bool("shallow", false, "Perform a shallow clone with depth=1 and only the main branch")
 	retries := flag.Int("retries", 3, "Maximum number of retry attempts for each clone operation")
@@ -281,7 +282,11 @@ func main() {
 		}),
 	)
 
-	if *fresh {
+	if *dryRun {
+		log.Info("Dry run, not cloning repos", "repos", len(repos))
+	}
+
+	if *fresh && !*dryRun {
 		if err := os.RemoveAll(filepath.Join(*dst, hostname, *timestamp)); err != nil {
 			panic(err)
 		}
@@ -296,9 +301,13 @@ func main() {
 
 			log := log.With("cloneURL", repo.cloneURL, "filePath", repo.filePath)
 
-			log.Info("Cloning repo")
-
 			bar.RenderBlank()
+
+			if *dryRun {
+				return nil
+			}
+
+			log.Info("Cloning repo")
 
 			opts := &git.CloneOptions{
 				Progress: func() io.Writer {
