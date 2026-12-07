@@ -98,21 +98,26 @@ In most cases, you'll want to schedule backups periodically; an excellent way to
 <details>
   <summary>GitHub</summary>
 
+Store the token as an encrypted credential. Type the token when `systemd-creds encrypt` waits for input, then press Ctrl-D.
+
 ```shell
-$ sudo tee /etc/systemd/system/octarchive-github.service<<'EOT'
+$ run0 mkdir -p /etc/octarchive
+$ run0 systemd-creds encrypt --with-key=tpm2 --name=forge_token - /etc/octarchive/github.cred
+$ run0 chmod 600 /etc/octarchive/github.cred
+$ run0 tee /etc/systemd/system/octarchive-github.service<<'EOT'
 [Unit]
 Description=Octarchive backup (GitHub)
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/octarchive --orgs
+LoadCredentialEncrypted=forge_token:/etc/octarchive/github.cred
+ExecStart=/usr/local/bin/octarchive --orgs --token-file=%d/forge_token
 Environment="HOME=/root"
-Environment="FORGE_TOKEN=mygithubtoken"
 
 [Install]
 WantedBy=multi-user.target
 EOT
-$ sudo tee /etc/systemd/system/octarchive-github.timer<<'EOT'
+$ run0 tee /etc/systemd/system/octarchive-github.timer<<'EOT'
 [Unit]
 Description=Run Octarchive weekly (GitHub)
 
@@ -123,8 +128,8 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOT
-$ sudo systemctl daemon-reload
-$ sudo systemctl enable octarchive-github.timer --now
+$ run0 systemctl daemon-reload
+$ run0 systemctl enable octarchive-github.timer --now
 ```
 
 </details>
@@ -132,22 +137,28 @@ $ sudo systemctl enable octarchive-github.timer --now
 <details>
   <summary>Forgejo (Codeberg)</summary>
 
+Store the token as an encrypted credential. Type the token when `systemd-creds encrypt` waits for input, then press Ctrl-D.
+
 ```shell
-$ sudo tee /etc/systemd/system/octarchive-codeberg.service<<'EOT'
+$ run0 mkdir -p /etc/octarchive
+$ run0 systemd-creds encrypt --with-key=tpm2 --name=forge_token - /etc/octarchive/codeberg.cred
+$ run0 chmod 600 /etc/octarchive/codeberg.cred
+$ run0 tee /etc/systemd/system/octarchive-codeberg.service<<'EOT'
 [Unit]
 Description=Octarchive backup (Codeberg)
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/octarchive --orgs
+LoadCredentialEncrypted=forge_token:/etc/octarchive/codeberg.cred
+ExecStart=/usr/local/bin/octarchive --orgs --token-file=%d/forge_token
 Environment="HOME=/root"
-Environment="FORGE_TOKEN=mycodebergtoken"
+Environment="FORGE_TYPE=forgejo"
 Environment="FORGE_API=https://codeberg.org/api/v1/"
 
 [Install]
 WantedBy=multi-user.target
 EOT
-$ sudo tee /etc/systemd/system/octarchive-codeberg.timer<<'EOT'
+$ run0 tee /etc/systemd/system/octarchive-codeberg.timer<<'EOT'
 [Unit]
 Description=Run Octarchive weekly (Codeberg)
 
@@ -158,8 +169,8 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOT
-$ sudo systemctl daemon-reload
-$ sudo systemctl enable octarchive-codeberg.timer --now
+$ run0 systemctl daemon-reload
+$ run0 systemctl enable octarchive-codeberg.timer --now
 ```
 
 </details>
