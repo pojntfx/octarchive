@@ -2,7 +2,7 @@
 
 # Octarchive
 
-Simple tool to back up all repos on a GitHub/Forgejo account to a local folder.
+Simple tool to back up all repos on a GitHub/Forgejo/Tangled account to a local folder.
 
 <br/>
 
@@ -14,12 +14,12 @@ Simple tool to back up all repos on a GitHub/Forgejo account to a local folder.
 
 ## Overview
 
-Octarchive is a simple backup utility that clones all repos from a GitHub/Forgejo account to a local folder for storage.
+Octarchive is a simple backup utility that clones all repos from a GitHub/Forgejo/Tangled account to a local folder for storage.
 
 It enables you to:
 
-- **Backup your work**: In case your GitHub/Forgejo account is breached or gets banned, Octarchive ensures you always have a local copy available.
-- **Mirror your account**: If your internet connection is slow or GitHub/Forgejo is banned in your jurisdiction, you can use Octarchive and a web server to mirror your repos.
+- **Backup your work**: In case your GitHub/Forgejo/Tangled account is breached or gets banned, Octarchive ensures you always have a local copy available.
+- **Mirror your account**: If your internet connection is slow or GitHub/Forgejo/Tangled is banned in your jurisdiction, you can use Octarchive and a web server to mirror your repos.
 - **Automate processes**: By exposing all of your repos to the filesystem, otherwise tedious processes such as bumping copyright dates or updating names become easy.
 
 ## Installation
@@ -73,6 +73,14 @@ If you're using Forgejo (e.g. Codeberg), also export your API endpoint and forge
 ```shell
 $ export FORGE_API='https://codeberg.org/api/v1/'
 $ export FORGE_TYPE='forgejo'
+```
+
+If you're using Tangled, export the forge type and your handle instead like so:
+
+```shell
+$ export FORGE_API='https://api.tangled.org/'
+$ export FORGE_TYPE='tangled'
+$ export FORGE_HANDLE='myhandle'
 ```
 
 Now, start the manual backup, including all the repos of the organizations that you're part of:
@@ -175,7 +183,43 @@ $ run0 systemctl enable octarchive-codeberg.timer --now
 
 </details>
 
-Note that this will create a fresh directory every time you run the backup, which might fill up your disk space quite quickly; if you want to instead remove the old backup every time you do a new one, append `--timestamp current` to the `ExecStart` line of the service. If you'd like to clone from multiple GitHub/Forgejo accounts, simply set up a new timer for each.
+<details>
+  <summary>Tangled</summary>
+
+```shell
+$ run0 tee /etc/systemd/system/octarchive-tangled.service<<'EOT'
+[Unit]
+Description=Octarchive backup (Tangled)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/octarchive
+Environment="HOME=/root"
+Environment="FORGE_API=https://api.tangled.org/"
+Environment="FORGE_TYPE=tangled"
+Environment="FORGE_HANDLE=myhandle"
+
+[Install]
+WantedBy=multi-user.target
+EOT
+$ run0 tee /etc/systemd/system/octarchive-tangled.timer<<'EOT'
+[Unit]
+Description=Run Octarchive weekly (Tangled)
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOT
+$ run0 systemctl daemon-reload
+$ run0 systemctl enable octarchive-tangled.timer --now
+```
+
+</details>
+
+Note that this will create a fresh directory every time you run the backup, which might fill up your disk space quite quickly; if you want to instead remove the old backup every time you do a new one, append `--timestamp current` to the `ExecStart` line of the service. If you'd like to clone from multiple GitHub/Forgejo/Tangled accounts, simply set up a new timer for each.
 
 You should find the repos in `/root/.local/share/octarchive`, in a folder structure that looks like this:
 
@@ -202,7 +246,7 @@ For more information, see the [reference](#reference).
 $ octarchive --help
 Usage of octarchive:
   -api string
-        GitHub/Forgejo API endpoint to use (can also be set using the FORGE_API env variable) (default "https://api.github.com/")
+        GitHub/Forgejo/Tangled API endpoint to use (can also be set using the FORGE_API env variable) (default "https://api.github.com/")
   -concurrency int
         Maximum amount of repositories to clone concurrently (default 24)
   -dry-run
@@ -212,9 +256,11 @@ Usage of octarchive:
   -exclude-orgs value
         Comma-separated list of orgs to not clone
   -exclude-private
-        Do not clone private repos
+        Do not clone private repos (Tangled private repos are not supported, so they are always skipped)
   -fresh
         Clear timestamp directory before starting to clone
+  -handle string
+        Tangled handle to clone repos for, required for tangled (can also be set using the FORGE_HANDLE env variable)
   -orgs
         Also clone repos of all orgs that the user is part of
   -retries int
@@ -228,7 +274,7 @@ Usage of octarchive:
   -token-file string
         Path to a file that contains the GitHub/Forgejo API access token
   -type string
-        Forge type to use (github, forgejo) (can also be set using the FORGE_TYPE env variable) (default "github")
+        Forge type to use (github, forgejo, tangled) (can also be set using the FORGE_TYPE env variable) (default "github")
   -verbosity string
         Log level (debug, info, warn, error) (default "info")
 ```

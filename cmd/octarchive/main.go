@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -16,6 +17,9 @@ import (
 
 	"codeberg.org/mvdkleijn/forgejo-sdk/forgejo"
 	"github.com/adrg/xdg"
+	"github.com/bluesky-social/indigo/atproto/atclient"
+	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	gtransport "github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -23,6 +27,7 @@ import (
 	"github.com/schollz/progressbar/v3"
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/errgroup"
+	"tangled.org/core/api/org_tangled"
 )
 
 type forgeType string
@@ -30,7 +35,10 @@ type forgeType string
 const (
 	forgeTypeGitHub  forgeType = "github"
 	forgeTypeForgejo forgeType = "forgejo"
+	forgeTypeTangled forgeType = "tangled"
 )
+
+const tangledUserAgent = "octarchive/1.0 (+https://github.com/pojntfx/octarchive)"
 
 type repoInfo struct {
 	filePath string
@@ -68,18 +76,44 @@ func newForgejoClient(ctx context.Context, api string, token string) (*forgejo.C
 	)
 }
 
+func newTangledClient(api string) *atclient.APIClient {
+	client := atclient.NewAPIClient(api)
+	client.Headers.Set("User-Agent", tangledUserAgent)
+
+	return client
+}
+
+func resolveTangledDID(ctx context.Context, dir identity.Directory, handle string) syntax.DID {
+	if did, err := syntax.ParseDID(handle); err == nil {
+		return did
+	}
+
+	parsedHandle, err := syntax.ParseHandle(handle)
+	if err != nil {
+		panic(err)
+	}
+
+	ident, err := dir.LookupHandle(ctx, parsedHandle)
+	if err != nil {
+		panic(err)
+	}
+
+	return ident.DID
+}
+
 func main() {
 	verbosity := flag.String("verbosity", "info", "Log level (debug, info, warn, error)")
 	orgs := flag.Bool("orgs", false, "Also clone repos of all orgs that the user is part of")
-	forgeKind := flag.String("type", string(forgeTypeGitHub), "Forge type to use (github, forgejo) (can also be set using the FORGE_TYPE env variable)")
-	api := flag.String("api", "https://api.github.com/", "GitHub/Forgejo API endpoint to use (can also be set using the FORGE_API env variable)")
+	forgeKind := flag.String("type", string(forgeTypeGitHub), "Forge type to use (github, forgejo, tangled) (can also be set using the FORGE_TYPE env variable)")
+	handle := flag.String("handle", "", "Tangled handle to clone repos for, required for tangled (can also be set using the FORGE_HANDLE env variable)")
+	api := flag.String("api", "https://api.github.com/", "GitHub/Forgejo/Tangled API endpoint to use (can also be set using the FORGE_API env variable)")
 	token := flag.String("token", "", "GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)")
 	tokenFile := flag.String("token-file", "", "Path to a file that contains the GitHub/Forgejo API access token")
 	dst := flag.String("dst", filepath.Join(xdg.DataHome, "octarchive"), "Base directory to clone repos into")
 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
 	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
-	excludePrivate := flag.Bool("exclude-private", false, "Do not clone private repos")
+	excludePrivate := flag.Bool("exclude-private", false, "Do not clone private repos (Tangled private repos are not supported, so they are always skipped)")
 	excludeOrgs := map[string]struct{}{}
 	flag.Func("exclude-orgs", "Comma-separated list of orgs to not clone", func(value string) error {
 		for _, org := range strings.Split(value, ",") {
@@ -116,6 +150,10 @@ func main() {
 		*forgeKind = typeEnv
 	}
 
+	if handleEnv := os.Getenv("FORGE_HANDLE"); handleEnv != "" {
+		*handle = handleEnv
+	}
+
 	if tokenEnv := os.Getenv("FORGE_TOKEN"); tokenEnv != "" {
 		*token = tokenEnv
 	}
@@ -129,7 +167,7 @@ func main() {
 		*token = strings.TrimSpace(string(tokenFileContents))
 	}
 
-	if strings.TrimSpace(*token) == "" {
+	if forgeType(*forgeKind) != forgeTypeTangled && strings.TrimSpace(*token) == "" {
 		panic("missing token")
 	}
 
@@ -147,6 +185,8 @@ func main() {
 	var (
 		githubClient  *github.Client
 		forgejoClient *forgejo.Client
+		tangledClient *atclient.APIClient
+		tangledDir    identity.Directory
 	)
 
 	switch forgeType(*forgeKind) {
@@ -154,6 +194,9 @@ func main() {
 		githubClient, err = newGithubClient(ctx, *api, *token)
 	case forgeTypeForgejo:
 		forgejoClient, err = newForgejoClient(ctx, *api, *token)
+	case forgeTypeTangled:
+		tangledClient = newTangledClient(*api)
+		tangledDir = identity.DefaultDirectory()
 	default:
 		panic("invalid forge type " + *forgeKind)
 	}
@@ -179,9 +222,19 @@ func main() {
 		}
 
 		login = user.UserName
+	case forgeTypeTangled:
+		if *handle == "" {
+			panic("missing handle")
+		}
+
+		login = *handle
 	}
 
 	log.Debug("Got user", "user", login)
+
+	if *orgs && forgeType(*forgeKind) == forgeTypeTangled {
+		panic("--orgs is not supported for tangled")
+	}
 
 	log.Info("Getting organizations for user")
 
@@ -316,6 +369,62 @@ func main() {
 
 				opts.Page = res.NextPage
 			}
+		}
+	case forgeTypeTangled:
+		owner := resolveTangledDID(ctx, tangledDir, *handle)
+
+		cursor := ""
+		for {
+			page, err := org_tangled.RepoListRepos(ctx, tangledClient, cursor, 100, 0, "", string(owner))
+			if err != nil {
+				panic(err)
+			}
+
+			for _, item := range page.Items {
+				if item.Value == nil {
+					continue
+				}
+
+				manifest, ok := item.Value.Val.(*org_tangled.RepoManifest)
+				if !ok || manifest.Declaration == nil {
+					continue
+				}
+
+				if manifest.Visibility != nil && *manifest.Visibility != "public" {
+					continue
+				}
+
+				name := manifest.Declaration.Name
+
+				project, err := org_tangled.RepoGetRepoByName(ctx, tangledClient, name, string(owner))
+				if err != nil {
+					panic(err)
+				}
+
+				if project.Knot == nil {
+					continue
+				}
+
+				uri, err := syntax.ParseATURI(project.Uri)
+				if err != nil {
+					panic(err)
+				}
+
+				cloneURL := (&url.URL{Scheme: "https", Host: *project.Knot}).JoinPath(string(uri.Authority())).String()
+
+				log.Debug("Got repo for organization", "organization", *handle, "fullName", path.Join(*handle, name), "cloneURL", cloneURL)
+
+				repos = append(repos, repoInfo{
+					filePath: filepath.Join(*dst, hostname, *timestamp, *handle, name),
+					cloneURL: cloneURL,
+				})
+			}
+
+			if page.Cursor == nil || *page.Cursor == "" {
+				break
+			}
+
+			cursor = *page.Cursor
 		}
 	}
 
