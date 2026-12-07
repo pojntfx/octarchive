@@ -214,6 +214,8 @@ Usage of octarchive:
         Timestamp to use as the directory for this clone session (default "1767027019")
   -token string
         GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)
+  -token-file string
+        Path to a file that contains the GitHub/Forgejo API access token
   -type string
         Forge type to use (github, forgejo) (can also be set using the FORGE_TYPE env variable) (default "github")
   -verbosity string

@@ -74,6 +74,7 @@ func main() {
 	forgeKind := flag.String("type", string(forgeTypeGitHub), "Forge type to use (github, forgejo) (can also be set using the FORGE_TYPE env variable)")
 	api := flag.String("api", "https://api.github.com/", "GitHub/Forgejo API endpoint to use (can also be set using the FORGE_API env variable)")
 	token := flag.String("token", "", "GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)")
+	tokenFile := flag.String("token-file", "", "Path to a file that contains the GitHub/Forgejo API access token")
 	dst := flag.String("dst", filepath.Join(xdg.DataHome, "octarchive"), "Base directory to clone repos into")
 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
@@ -117,6 +118,15 @@ func main() {
 
 	if tokenEnv := os.Getenv("FORGE_TOKEN"); tokenEnv != "" {
 		*token = tokenEnv
+	}
+
+	if *tokenFile != "" {
+		tokenFileContents, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			panic(err)
+		}
+
+		*token = strings.TrimSpace(string(tokenFileContents))
 	}
 
 	if strings.TrimSpace(*token) == "" {
