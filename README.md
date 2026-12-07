@@ -83,11 +83,11 @@ $ octarchive --orgs
 {"level":"info","time":"2022-08-15T00:25:40+02:00","message":"Getting organizations for user"}
 # ...
 Cloning  51% [============>             ] (114/223, 1 repo/s) [42s:1m42s]
-{"time":"2025-12-29T03:36:52.326114681-08:00","level":"INFO","msg":"Cloning repo","url":"https://api.github.com/user","cloneURL":"https://github.com/pojntfx/papapo.git","filePath":"/home/pojntfx/.local/share/octarchive/var/lib/octarchive/data/api.github.com/1767008166/pojntfx/papapo"}
+{"time":"2025-12-29T03:36:52.326114681-08:00","level":"INFO","msg":"Cloning repo","url":"https://api.github.com/user","cloneURL":"https://github.com/pojntfx/papapo.git","filePath":"/home/pojntfx/.local/share/octarchive/api.github.com/1767008166/pojntfx/papapo"}
 # ...
 ```
 
-You should now find the repos in `${HOME}/.local/share/octarchive/var/lib/octarchive/data`.
+You should now find the repos in `${HOME}/.local/share/octarchive`.
 
 For more information, see the [reference](#reference).
 
