@@ -68,10 +68,11 @@ First, export your GitHub/Forgejo API token like so:
 $ export FORGE_TOKEN='mygithubtoken'
 ```
 
-If you're using Forgejo (e.g. Codeberg), also export your API endpoint like so:
+If you're using Forgejo (e.g. Codeberg), also export your API endpoint and forge type like so:
 
 ```shell
 $ export FORGE_API='https://codeberg.org/api/v1/'
+$ export FORGE_TYPE='forgejo'
 ```
 
 Now, start the manual backup, including all the repos of the organizations that you're part of:
@@ -207,6 +208,8 @@ Usage of octarchive:
         Timestamp to use as the directory for this clone session (default "1767027019")
   -token string
         GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)
+  -type string
+        Forge type to use (github, forgejo) (can also be set using the FORGE_TYPE env variable) (default "github")
   -verbosity string
         Log level (debug, info, warn, error) (default "info")
 ```
@@ -219,6 +222,7 @@ You can set the following environment variables, which correspond to the values 
 | -------------------- | --------- |
 | `FORGE_API`          | `--api`   |
 | `FORGE_TOKEN`        | `--token` |
+| `FORGE_TYPE`         | `--type`  |
 
 ## Acknowledgements
 

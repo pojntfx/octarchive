@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"io"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -17,17 +15,22 @@ import (
 	"strings"
 	"time"
 
+	"codeberg.org/mvdkleijn/forgejo-sdk/forgejo"
 	"github.com/adrg/xdg"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	gtransport "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/google/go-github/v92/github"
 	"github.com/schollz/progressbar/v3"
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/errgroup"
 )
 
-var (
-	errInvalidAPIResponse = errors.New("invalid API response")
+type forgeType string
+
+const (
+	forgeTypeGitHub  forgeType = "github"
+	forgeTypeForgejo forgeType = "forgejo"
 )
 
 type repoInfo struct {
@@ -35,9 +38,41 @@ type repoInfo struct {
 	cloneURL string
 }
 
+func newGithubClient(ctx context.Context, api string, token string) (*github.Client, error) {
+	return github.NewClient(
+		github.WithEnterpriseURLs(api, api),
+		github.WithHTTPClient(oauth2.NewClient(
+			ctx,
+			oauth2.StaticTokenSource(
+				&oauth2.Token{
+					AccessToken: token,
+				},
+			),
+		)),
+	)
+}
+
+func newForgejoClient(ctx context.Context, api string, token string) (*forgejo.Client, error) {
+	baseURL, err := url.Parse(api)
+	if err != nil {
+		return nil, err
+	}
+
+	baseURL.Path = strings.TrimSuffix(baseURL.Path, "/")
+	baseURL.Path = strings.TrimSuffix(baseURL.Path, "/api/v1")
+	baseURL.RawPath = ""
+
+	return forgejo.NewClient(
+		baseURL.String(),
+		forgejo.SetContext(ctx),
+		forgejo.SetToken(token),
+	)
+}
+
 func main() {
 	verbosity := flag.String("verbosity", "info", "Log level (debug, info, warn, error)")
 	orgs := flag.Bool("orgs", false, "Also clone repos of all orgs that the user is part of")
+	forgeKind := flag.String("type", string(forgeTypeGitHub), "Forge type to use (github, forgejo) (can also be set using the FORGE_TYPE env variable)")
 	api := flag.String("api", "https://api.github.com/", "GitHub/Forgejo API endpoint to use (can also be set using the FORGE_API env variable)")
 	token := flag.String("token", "", "GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)")
 	dst := flag.String("dst", filepath.Join(xdg.DataHome, "octarchive"), "Base directory to clone repos into")
@@ -62,6 +97,10 @@ func main() {
 		*api = apiEnv
 	}
 
+	if typeEnv := os.Getenv("FORGE_TYPE"); typeEnv != "" {
+		*forgeKind = typeEnv
+	}
+
 	if tokenEnv := os.Getenv("FORGE_TOKEN"); tokenEnv != "" {
 		*token = tokenEnv
 	}
@@ -73,109 +112,94 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var ghttp *http.Client
-	if *token != "" {
-		ghttp = oauth2.NewClient(
-			ctx,
-			oauth2.StaticTokenSource(
-				&oauth2.Token{
-					AccessToken: *token,
-				},
-			),
-		)
-	}
-
 	apiURL, err := url.Parse(*api)
 	if err != nil {
 		panic(err)
 	}
 	hostname := apiURL.Hostname()
 
-	u, err := url.JoinPath(apiURL.String(), "user")
+	log = log.With("hostname", hostname, "type", *forgeKind)
+
+	var (
+		githubClient  *github.Client
+		forgejoClient *forgejo.Client
+	)
+
+	switch forgeType(*forgeKind) {
+	case forgeTypeGitHub:
+		githubClient, err = newGithubClient(ctx, *api, *token)
+	case forgeTypeForgejo:
+		forgejoClient, err = newForgejoClient(ctx, *api, *token)
+	default:
+		panic("invalid forge type " + *forgeKind)
+	}
 	if err != nil {
 		panic(err)
 	}
-
-	log = log.With("url", u)
 
 	log.Info("Getting user")
 
-	res, err := ghttp.Get(u)
-	if err != nil {
-		panic(err)
-	}
-	if res.Body == nil {
-		panic(errInvalidAPIResponse)
-	}
-	defer res.Body.Close()
+	var login string
+	switch forgeType(*forgeKind) {
+	case forgeTypeGitHub:
+		user, _, err := githubClient.Users.Get(ctx, "")
+		if err != nil {
+			panic(err)
+		}
 
-	if res.StatusCode != http.StatusOK {
-		panic(errors.New(res.Status))
-	}
+		login = user.GetLogin()
+	case forgeTypeForgejo:
+		user, _, err := forgejoClient.GetMyUserInfo()
+		if err != nil {
+			panic(err)
+		}
 
-	var user struct {
-		Login string `json:"login"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&user); err != nil {
-		panic(err)
+		login = user.UserName
 	}
 
-	log.Debug("Got user", "user", user.Login)
+	log.Debug("Got user", "user", login)
 
 	log.Info("Getting organizations for user")
 
-	slugs := []string{user.Login}
+	slugs := []string{login}
 	if *orgs {
-		page := 1
-		for {
-			u, err := url.JoinPath(apiURL.String(), "user", "orgs")
-			if err != nil {
-				panic(err)
+		switch forgeType(*forgeKind) {
+		case forgeTypeGitHub:
+			opts := &github.ListOptions{PerPage: 100}
+			for {
+				organizations, res, err := githubClient.Organizations.List(ctx, "", opts)
+				if err != nil {
+					panic(err)
+				}
+
+				for _, organization := range organizations {
+					slugs = append(slugs, organization.GetLogin())
+				}
+
+				if res.NextPage == 0 {
+					break
+				}
+
+				opts.Page = res.NextPage
 			}
+		case forgeTypeForgejo:
+			opts := forgejo.ListOrgsOptions{PageSize: 100}
+			for {
+				organizations, res, err := forgejoClient.ListMyOrgs(opts)
+				if err != nil {
+					panic(err)
+				}
 
-			parsed, err := url.Parse(u)
-			if err != nil {
-				panic(err)
+				for _, organization := range organizations {
+					slugs = append(slugs, organization.UserName)
+				}
+
+				if res == nil || res.NextPage == 0 {
+					break
+				}
+
+				opts.Page = res.NextPage
 			}
-
-			q := parsed.Query()
-			q.Set("per_page", "100")
-			q.Set("page", strconv.Itoa(page))
-			parsed.RawQuery = q.Encode()
-
-			log := log.With("url", parsed.String())
-
-			log.Debug("Fetching organizations page", "page", page)
-
-			res, err := ghttp.Get(parsed.String())
-			if err != nil {
-				panic(err)
-			}
-			if res.Body == nil {
-				panic(errInvalidAPIResponse)
-			}
-			defer res.Body.Close()
-
-			if res.StatusCode != http.StatusOK {
-				panic(errors.New(res.Status))
-			}
-
-			var organizations []struct {
-				Login string `json:"login"`
-			}
-			if err := json.NewDecoder(res.Body).Decode(&organizations); err != nil {
-				panic(err)
-			}
-
-			for _, organization := range organizations {
-				slugs = append(slugs, organization.Login)
-			}
-
-			if len(organizations) < 100 {
-				break
-			}
-
-			page++
 		}
 	}
 
@@ -183,64 +207,57 @@ func main() {
 
 	var repos []repoInfo
 	for _, slug := range slugs {
-		page := 1
-		for {
-			u, err := url.JoinPath(apiURL.String(), "users", slug, "repos")
-			if err != nil {
-				panic(err)
+		switch forgeType(*forgeKind) {
+		case forgeTypeGitHub:
+			opts := &github.RepositoryListByUserOptions{PerPage: 100}
+			for {
+				userRepos, res, err := githubClient.Repositories.ListByUser(ctx, slug, opts)
+				if err != nil {
+					panic(err)
+				}
+
+				for _, repo := range userRepos {
+					log.Debug("Got repo for organization", "organization", slug, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
+
+					username, repoName := path.Split(repo.GetFullName())
+
+					repos = append(repos, repoInfo{
+						filePath: filepath.Join(*dst, hostname, *timestamp, username, repoName),
+						cloneURL: repo.GetCloneURL(),
+					})
+				}
+
+				if res.NextPage == 0 {
+					break
+				}
+
+				opts.Page = res.NextPage
 			}
+		case forgeTypeForgejo:
+			opts := forgejo.ListReposOptions{PageSize: 100}
+			for {
+				userRepos, res, err := forgejoClient.ListUserRepos(slug, opts)
+				if err != nil {
+					panic(err)
+				}
 
-			parsed, err := url.Parse(u)
-			if err != nil {
-				panic(err)
+				for _, repo := range userRepos {
+					log.Debug("Got repo for organization", "organization", slug, "fullName", repo.FullName, "cloneURL", repo.CloneURL)
+
+					username, repoName := path.Split(repo.FullName)
+
+					repos = append(repos, repoInfo{
+						filePath: filepath.Join(*dst, hostname, *timestamp, username, repoName),
+						cloneURL: repo.CloneURL,
+					})
+				}
+
+				if res == nil || res.NextPage == 0 {
+					break
+				}
+
+				opts.Page = res.NextPage
 			}
-
-			q := parsed.Query()
-			q.Set("per_page", "100")
-			q.Set("page", strconv.Itoa(page))
-			parsed.RawQuery = q.Encode()
-
-			log := log.With("url", parsed.String())
-
-			log.Debug("Fetching repos page", "slug", slug, "page", page)
-
-			res, err := ghttp.Get(parsed.String())
-			if err != nil {
-				panic(err)
-			}
-			if res.Body == nil {
-				panic(errInvalidAPIResponse)
-			}
-			defer res.Body.Close()
-
-			if res.StatusCode != http.StatusOK {
-				panic(errors.New(res.Status))
-			}
-
-			var orgRepos []struct {
-				FullName string `json:"full_name"`
-				CloneURL string `json:"clone_url"`
-			}
-			if err := json.NewDecoder(res.Body).Decode(&orgRepos); err != nil {
-				panic(err)
-			}
-
-			for _, repo := range orgRepos {
-				log.Debug("Got repo for organization", "organization", slug, "fullName", repo.FullName, "cloneURL", repo.CloneURL)
-
-				username, repoName := path.Split(repo.FullName)
-
-				repos = append(repos, repoInfo{
-					filePath: filepath.Join(*dst, hostname, *timestamp, username, repoName),
-					cloneURL: repo.CloneURL,
-				})
-			}
-
-			if len(orgRepos) < 100 {
-				break
-			}
-
-			page++
 		}
 	}
 
@@ -293,7 +310,7 @@ func main() {
 				}(),
 				URL: repo.cloneURL,
 				Auth: &gtransport.BasicAuth{
-					Username: user.Login,
+					Username: login,
 					Password: *token,
 				},
 			}
