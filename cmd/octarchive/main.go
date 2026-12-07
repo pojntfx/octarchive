@@ -79,6 +79,19 @@ func main() {
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
 	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
 	excludePrivate := flag.Bool("exclude-private", false, "Do not clone private repos")
+	excludeOrgs := map[string]struct{}{}
+	flag.Func("exclude-orgs", "Comma-separated list of orgs to not clone", func(value string) error {
+		for _, org := range strings.Split(value, ",") {
+			org = strings.TrimSpace(org)
+			if org == "" {
+				continue
+			}
+
+			excludeOrgs[strings.ToLower(org)] = struct{}{}
+		}
+
+		return nil
+	})
 	concurrency := flag.Int("concurrency", runtime.NumCPU(), "Maximum amount of repositories to clone concurrently")
 	shallow := flag.Bool("shallow", false, "Perform a shallow clone with depth=1 and only the main branch")
 	retries := flag.Int("retries", 3, "Maximum number of retry attempts for each clone operation")
@@ -162,7 +175,7 @@ func main() {
 
 	log.Info("Getting organizations for user")
 
-	slugs := []string{login}
+	organizationSlugs := []string{}
 	if *orgs {
 		switch forgeType(*forgeKind) {
 		case forgeTypeGitHub:
@@ -174,7 +187,7 @@ func main() {
 				}
 
 				for _, organization := range organizations {
-					slugs = append(slugs, organization.GetLogin())
+					organizationSlugs = append(organizationSlugs, organization.GetLogin())
 				}
 
 				if res.NextPage == 0 {
@@ -192,7 +205,7 @@ func main() {
 				}
 
 				for _, organization := range organizations {
-					slugs = append(slugs, organization.UserName)
+					organizationSlugs = append(organizationSlugs, organization.UserName)
 				}
 
 				if res == nil || res.NextPage == 0 {
@@ -204,11 +217,26 @@ func main() {
 		}
 	}
 
+	if len(excludeOrgs) > 0 && !*orgs {
+		log.Warn("Ignoring --exclude-orgs because --orgs was not set")
+	}
+
+	slugs := []string{login}
+	for _, slug := range organizationSlugs {
+		if _, ok := excludeOrgs[strings.ToLower(slug)]; ok {
+			log.Info("Skipped org", "organization", slug)
+
+			continue
+		}
+
+		slugs = append(slugs, slug)
+	}
+
 	log.Debug("Got organizations for user", "organizations", slugs)
 
-	allowedOwners := map[string]bool{}
+	allowedOwners := map[string]struct{}{}
 	for _, slug := range slugs {
-		allowedOwners[strings.ToLower(slug)] = true
+		allowedOwners[strings.ToLower(slug)] = struct{}{}
 	}
 
 	var repos []repoInfo
@@ -224,7 +252,7 @@ func main() {
 			for _, repo := range myRepos {
 				username := repo.GetOwner().GetLogin()
 
-				if !allowedOwners[strings.ToLower(username)] {
+				if _, ok := allowedOwners[strings.ToLower(username)]; !ok {
 					continue
 				}
 

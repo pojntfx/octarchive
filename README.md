@@ -198,6 +198,8 @@ Usage of octarchive:
         Do everything except clone the repos
   -dst string
         Base directory to clone repos into (default "/home/pojntfx/.local/share/octarchive")
+  -exclude-orgs value
+        Comma-separated list of orgs to not clone
   -exclude-private
         Do not clone private repos
   -fresh
