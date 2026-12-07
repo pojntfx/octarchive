@@ -8,7 +8,7 @@ Simple tool to back up all repos on a GitHub/Forgejo account to a local folder.
 
 [![hydrun CI](https://github.com/pojntfx/octarchive/actions/workflows/hydrun.yaml/badge.svg)](https://github.com/pojntfx/octarchive/actions/workflows/hydrun.yaml)
 [![Docker CI](https://github.com/pojntfx/octarchive/actions/workflows/docker.yaml/badge.svg)](https://github.com/pojntfx/octarchive/actions/workflows/docker.yaml)
-![Go Version](https://img.shields.io/badge/go%20version-%3E=1.25-61CFDD.svg)
+![Go Version](https://img.shields.io/badge/go%20version-%3E=1.27-61CFDD.svg)
 [![Go Reference](https://pkg.go.dev/badge/github.com/pojntfx/octarchive.svg)](https://pkg.go.dev/github.com/pojntfx/octarchive)
 [![Matrix](https://img.shields.io/matrix/octarchive:matrix.org)](https://matrix.to/#/#octarchive:matrix.org?via=matrix.org)
 
@@ -244,6 +244,6 @@ Have any questions or need help? Chat with us [on Matrix](https://matrix.to/#/#o
 
 ## License
 
-Octarchive (c) 2025 Felicitas Pojtinger and contributors
+Octarchive (c) 2026 Felicitas Pojtinger and contributors
 
 SPDX-License-Identifier: AGPL-3.0
