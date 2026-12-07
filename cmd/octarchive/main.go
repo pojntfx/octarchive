@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -79,6 +78,7 @@ func main() {
 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
 	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
+	excludePrivate := flag.Bool("exclude-private", false, "Do not clone private repos")
 	concurrency := flag.Int("concurrency", runtime.NumCPU(), "Maximum amount of repositories to clone concurrently")
 	shallow := flag.Bool("shallow", false, "Perform a shallow clone with depth=1 and only the main branch")
 	retries := flag.Int("retries", 3, "Maximum number of retry attempts for each clone operation")
@@ -206,35 +206,50 @@ func main() {
 
 	log.Debug("Got organizations for user", "organizations", slugs)
 
-	var repos []repoInfo
+	allowedOwners := map[string]bool{}
 	for _, slug := range slugs {
-		switch forgeType(*forgeKind) {
-		case forgeTypeGitHub:
-			opts := &github.RepositoryListByUserOptions{PerPage: 100}
-			for {
-				userRepos, res, err := githubClient.Repositories.ListByUser(ctx, slug, opts)
-				if err != nil {
-					panic(err)
-				}
+		allowedOwners[strings.ToLower(slug)] = true
+	}
 
-				for _, repo := range userRepos {
-					log.Debug("Got repo for organization", "organization", slug, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
-
-					username, repoName := path.Split(repo.GetFullName())
-
-					repos = append(repos, repoInfo{
-						filePath: filepath.Join(*dst, hostname, *timestamp, username, repoName),
-						cloneURL: repo.GetCloneURL(),
-					})
-				}
-
-				if res.NextPage == 0 {
-					break
-				}
-
-				opts.Page = res.NextPage
+	var repos []repoInfo
+	switch forgeType(*forgeKind) {
+	case forgeTypeGitHub:
+		opts := &github.RepositoryListByAuthenticatedUserOptions{PerPage: 100}
+		for {
+			myRepos, res, err := githubClient.Repositories.ListByAuthenticatedUser(ctx, opts)
+			if err != nil {
+				panic(err)
 			}
-		case forgeTypeForgejo:
+
+			for _, repo := range myRepos {
+				username := repo.GetOwner().GetLogin()
+
+				if !allowedOwners[strings.ToLower(username)] {
+					continue
+				}
+
+				if repo.GetPrivate() && *excludePrivate {
+					log.Info("Skipped private repo", "fullName", repo.GetFullName())
+
+					continue
+				}
+
+				log.Debug("Got repo for organization", "organization", username, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
+
+				repos = append(repos, repoInfo{
+					filePath: filepath.Join(*dst, hostname, *timestamp, username, repo.GetName()),
+					cloneURL: repo.GetCloneURL(),
+				})
+			}
+
+			if res.NextPage == 0 {
+				break
+			}
+
+			opts.Page = res.NextPage
+		}
+	case forgeTypeForgejo:
+		for _, slug := range slugs {
 			opts := forgejo.ListReposOptions{PageSize: 100}
 			for {
 				userRepos, res, err := forgejoClient.ListUserRepos(slug, opts)
@@ -243,12 +258,16 @@ func main() {
 				}
 
 				for _, repo := range userRepos {
+					if repo.Private && *excludePrivate {
+						log.Info("Skipped private repo", "fullName", repo.FullName)
+
+						continue
+					}
+
 					log.Debug("Got repo for organization", "organization", slug, "fullName", repo.FullName, "cloneURL", repo.CloneURL)
 
-					username, repoName := path.Split(repo.FullName)
-
 					repos = append(repos, repoInfo{
-						filePath: filepath.Join(*dst, hostname, *timestamp, username, repoName),
+						filePath: filepath.Join(*dst, hostname, *timestamp, slug, repo.Name),
 						cloneURL: repo.CloneURL,
 					})
 				}
