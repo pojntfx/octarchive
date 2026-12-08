@@ -21,6 +21,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	gtransport "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/google/go-github/v92/github"
@@ -101,6 +102,92 @@ func resolveTangledDID(ctx context.Context, dir identity.Directory, handle strin
 	return ident.DID
 }
 
+// TODO: Use a fast-forward-only pull once available
+func updateWorkspaceRepo(repository *git.Repository, auth transport.AuthMethod, log *slog.Logger) error {
+	worktree, err := repository.Worktree()
+	if err != nil {
+		return err
+	}
+
+	status, err := worktree.Status()
+	if err != nil {
+		return err
+	}
+
+	for file, fileStatus := range status {
+		if fileStatus.Staging == git.Untracked && fileStatus.Worktree == git.Untracked {
+			continue
+		}
+
+		log.Warn("Skipped workspace repo, local changes", "file", file)
+
+		return nil
+	}
+
+	log.Info("Updating workspace repo")
+
+	if err := repository.Fetch(&git.FetchOptions{
+		RemoteName: "origin",
+		Auth:       auth,
+	}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+		log.Warn("Skipped workspace repo, cannot fetch", "err", err)
+
+		return nil
+	}
+
+	head, err := repository.Head()
+	if err != nil {
+		log.Warn("Skipped workspace repo, cannot read HEAD", "err", err)
+
+		return nil
+	}
+
+	remoteRef, err := repository.Reference(plumbing.NewRemoteReferenceName("origin", head.Name().Short()), true)
+	if err != nil {
+		log.Warn("Skipped workspace repo, no tracking branch", "branch", head.Name().Short())
+
+		return nil
+	}
+
+	headCommit, err := repository.CommitObject(head.Hash())
+	if err != nil {
+		return err
+	}
+
+	remoteCommit, err := repository.CommitObject(remoteRef.Hash())
+	if err != nil {
+		return err
+	}
+
+	if headCommit.Hash == remoteCommit.Hash {
+		log.Info("Workspace repo already up to date")
+
+		return nil
+	}
+
+	isAncestor, err := headCommit.IsAncestor(remoteCommit)
+	if err != nil {
+		return err
+	}
+
+	if !isAncestor {
+		log.Warn("Skipped workspace repo, diverged from origin", "branch", head.Name().Short())
+
+		return nil
+	}
+
+	if err := worktree.Reset(&git.ResetOptions{
+		Commit: remoteCommit.Hash,
+		Mode:   git.HardReset,
+	}); err != nil {
+		return err
+	}
+
+	log.Info("Updated workspace repo")
+
+	return nil
+}
+
 func main() {
 	verbosity := flag.String("verbosity", "info", "Log level (debug, info, warn, error)")
 	orgs := flag.Bool("orgs", false, "Also clone repos of all orgs that the user is part of")
@@ -110,6 +197,7 @@ func main() {
 	token := flag.String("token", "", "GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)")
 	tokenFile := flag.String("token-file", "", "Path to a file that contains the GitHub/Forgejo API access token")
 	dst := flag.String("dst", filepath.Join(xdg.DataHome, "octarchive"), "Base directory to clone repos into")
+	maintain := flag.Bool("maintain", false, "Clone and update working copies in the --dst directory instead of writing a timestamped snapshot")
 	timestamp := flag.String("timestamp", strconv.FormatInt(time.Now().Unix(), 10), "Timestamp to use as the directory for this clone session")
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
 	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
@@ -180,6 +268,11 @@ func main() {
 		panic(err)
 	}
 	hostname := apiURL.Hostname()
+
+	dstRoot := filepath.Join(*dst, hostname, *timestamp)
+	if *maintain {
+		dstRoot = *dst
+	}
 
 	log = log.With("hostname", hostname, "type", *forgeKind)
 
@@ -335,7 +428,7 @@ func main() {
 				log.Debug("Got repo for organization", "organization", username, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
 
 				repos = append(repos, repoInfo{
-					filePath: filepath.Join(*dst, hostname, *timestamp, username, repo.GetName()),
+					filePath: filepath.Join(dstRoot, username, repo.GetName()),
 					cloneURL: repo.GetCloneURL(),
 				})
 			}
@@ -371,7 +464,7 @@ func main() {
 					log.Debug("Got repo for organization", "organization", slug, "fullName", repo.FullName, "cloneURL", repo.CloneURL)
 
 					repos = append(repos, repoInfo{
-						filePath: filepath.Join(*dst, hostname, *timestamp, slug, repo.Name),
+						filePath: filepath.Join(dstRoot, slug, repo.Name),
 						cloneURL: repo.CloneURL,
 					})
 				}
@@ -428,7 +521,7 @@ func main() {
 				log.Debug("Got repo for organization", "organization", *handle, "fullName", path.Join(*handle, name), "cloneURL", cloneURL)
 
 				repos = append(repos, repoInfo{
-					filePath: filepath.Join(*dst, hostname, *timestamp, *handle, name),
+					filePath: filepath.Join(dstRoot, *handle, name),
 					cloneURL: cloneURL,
 				})
 			}
@@ -439,6 +532,26 @@ func main() {
 
 			cursor = *page.Cursor
 		}
+	}
+
+	if *maintain {
+		var (
+			uniqueRepos []repoInfo
+			usedPaths   = map[string]struct{}{}
+		)
+		for _, repo := range repos {
+			if _, ok := usedPaths[repo.filePath]; ok {
+				log.Warn("Skipped repo, workspace path already used", "filePath", repo.filePath)
+
+				continue
+			}
+
+			usedPaths[repo.filePath] = struct{}{}
+
+			uniqueRepos = append(uniqueRepos, repo)
+		}
+
+		repos = uniqueRepos
 	}
 
 	bar := progressbar.NewOptions(
@@ -486,8 +599,6 @@ func main() {
 				return nil
 			}
 
-			log.Info("Cloning repo")
-
 			opts := &git.CloneOptions{
 				Progress: func() io.Writer {
 					if level == slog.LevelDebug {
@@ -507,6 +618,21 @@ func main() {
 				opts.Depth = 1
 				opts.SingleBranch = true
 			}
+
+			if *maintain {
+				if _, err := os.Stat(repo.filePath); !errors.Is(err, os.ErrNotExist) {
+					repository, err := git.PlainOpen(repo.filePath)
+					if err != nil {
+						log.Warn("Skipped workspace repo, not a git checkout")
+
+						return nil
+					}
+
+					return updateWorkspaceRepo(repository, opts.Auth, log)
+				}
+			}
+
+			log.Info("Cloning repo")
 
 			var lastErr error
 			for attempt := range *retries {
