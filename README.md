@@ -253,6 +253,8 @@ Usage of octarchive:
         Do everything except clone the repos
   -dst string
         Base directory to clone repos into (default "/home/pojntfx/.local/share/octarchive")
+  -exclude-archived
+        Do not clone archived repos (Tangled repos have no archived state, so the flag has no effect there)
   -exclude-orgs value
         Comma-separated list of orgs to not clone
   -exclude-private

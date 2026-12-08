@@ -114,6 +114,7 @@ func main() {
 	fresh := flag.Bool("fresh", false, "Clear timestamp directory before starting to clone")
 	dryRun := flag.Bool("dry-run", false, "Do everything except clone the repos")
 	excludePrivate := flag.Bool("exclude-private", false, "Do not clone private repos (Tangled private repos are not supported, so they are always skipped)")
+	excludeArchived := flag.Bool("exclude-archived", false, "Do not clone archived repos (Tangled repos have no archived state, so the flag has no effect there)")
 	excludeOrgs := map[string]struct{}{}
 	flag.Func("exclude-orgs", "Comma-separated list of orgs to not clone", func(value string) error {
 		for _, org := range strings.Split(value, ",") {
@@ -325,6 +326,12 @@ func main() {
 					continue
 				}
 
+				if repo.GetArchived() && *excludeArchived {
+					log.Info("Skipped archived repo", "fullName", repo.GetFullName())
+
+					continue
+				}
+
 				log.Debug("Got repo for organization", "organization", username, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
 
 				repos = append(repos, repoInfo{
@@ -351,6 +358,12 @@ func main() {
 				for _, repo := range userRepos {
 					if repo.Private && *excludePrivate {
 						log.Info("Skipped private repo", "fullName", repo.FullName)
+
+						continue
+					}
+
+					if repo.Archived && *excludeArchived {
+						log.Info("Skipped archived repo", "fullName", repo.FullName)
 
 						continue
 					}
