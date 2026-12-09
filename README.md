@@ -262,7 +262,7 @@ Usage of octarchive:
   -fresh
         Clear timestamp directory before starting to clone
   -handle string
-        Tangled handle to clone repos for, required for tangled (can also be set using the FORGE_HANDLE env variable)
+        Handle to clone repos for, required for tangled and without a token (can also be set using the FORGE_HANDLE env variable)
   -maintain
         Clone and update working copies in the --dst directory instead of writing a timestamped snapshot
   -orgs

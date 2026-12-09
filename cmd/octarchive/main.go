@@ -47,6 +47,12 @@ type repoInfo struct {
 }
 
 func newGithubClient(ctx context.Context, api string, token string) (*github.Client, error) {
+	if token == "" {
+		return github.NewClient(
+			github.WithEnterpriseURLs(api, api),
+		)
+	}
+
 	return github.NewClient(
 		github.WithEnterpriseURLs(api, api),
 		github.WithHTTPClient(oauth2.NewClient(
@@ -192,7 +198,7 @@ func main() {
 	verbosity := flag.String("verbosity", "info", "Log level (debug, info, warn, error)")
 	orgs := flag.Bool("orgs", false, "Also clone repos of all orgs that the user is part of")
 	forgeKind := flag.String("type", string(forgeTypeGitHub), "Forge type to use (github, forgejo, tangled) (can also be set using the FORGE_TYPE env variable)")
-	handle := flag.String("handle", "", "Tangled handle to clone repos for, required for tangled (can also be set using the FORGE_HANDLE env variable)")
+	handle := flag.String("handle", "", "Handle to clone repos for, required for tangled and without a token (can also be set using the FORGE_HANDLE env variable)")
 	api := flag.String("api", "https://api.github.com/", "GitHub/Forgejo/Tangled API endpoint to use (can also be set using the FORGE_API env variable)")
 	token := flag.String("token", "", "GitHub/Forgejo API access token (can also be set using the FORGE_TOKEN env variable)")
 	tokenFile := flag.String("token-file", "", "Path to a file that contains the GitHub/Forgejo API access token")
@@ -256,8 +262,10 @@ func main() {
 		*token = strings.TrimSpace(string(tokenFileContents))
 	}
 
-	if forgeType(*forgeKind) != forgeTypeTangled && strings.TrimSpace(*token) == "" {
-		panic("missing token")
+	tokenless := strings.TrimSpace(*token) == ""
+
+	if tokenless && forgeType(*forgeKind) != forgeTypeTangled && *handle == "" {
+		panic("missing token or handle")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -303,19 +311,27 @@ func main() {
 	var login string
 	switch forgeType(*forgeKind) {
 	case forgeTypeGitHub:
-		user, _, err := githubClient.Users.Get(ctx, "")
-		if err != nil {
-			panic(err)
-		}
+		if tokenless {
+			login = *handle
+		} else {
+			user, _, err := githubClient.Users.Get(ctx, "")
+			if err != nil {
+				panic(err)
+			}
 
-		login = user.GetLogin()
+			login = user.GetLogin()
+		}
 	case forgeTypeForgejo:
-		user, _, err := forgejoClient.GetMyUserInfo()
-		if err != nil {
-			panic(err)
-		}
+		if tokenless {
+			login = *handle
+		} else {
+			user, _, err := forgejoClient.GetMyUserInfo()
+			if err != nil {
+				panic(err)
+			}
 
-		login = user.UserName
+			login = user.UserName
+		}
 	case forgeTypeTangled:
 		if *handle == "" {
 			panic("missing handle")
@@ -327,7 +343,7 @@ func main() {
 	log.Debug("Got user", "user", login)
 
 	var auth transport.AuthMethod
-	if strings.TrimSpace(*token) != "" {
+	if !tokenless {
 		auth = &gtransport.BasicAuth{
 			Username: login,
 			Password: *token,
@@ -336,6 +352,14 @@ func main() {
 
 	if *orgs && forgeType(*forgeKind) == forgeTypeTangled {
 		panic("--orgs is not supported for tangled")
+	}
+
+	if *orgs && tokenless {
+		panic("--orgs requires a token")
+	}
+
+	if tokenless && forgeType(*forgeKind) != forgeTypeTangled {
+		log.Warn("No token, so only public repos are cloned")
 	}
 
 	log.Info("Getting organizations for user")
@@ -407,6 +431,55 @@ func main() {
 	var repos []repoInfo
 	switch forgeType(*forgeKind) {
 	case forgeTypeGitHub:
+		addRepo := func(owner string, repo *github.Repository) {
+			if _, ok := allowedOwners[strings.ToLower(owner)]; !ok {
+				return
+			}
+
+			if repo.GetPrivate() && *excludePrivate {
+				log.Info("Skipped private repo", "fullName", repo.GetFullName())
+
+				return
+			}
+
+			if repo.GetArchived() && *excludeArchived {
+				log.Info("Skipped archived repo", "fullName", repo.GetFullName())
+
+				return
+			}
+
+			log.Debug("Got repo for organization", "organization", owner, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
+
+			repos = append(repos, repoInfo{
+				filePath: filepath.Join(dstRoot, owner, repo.GetName()),
+				cloneURL: repo.GetCloneURL(),
+			})
+		}
+
+		if tokenless {
+			for _, slug := range slugs {
+				opts := &github.RepositoryListByUserOptions{PerPage: 100}
+				for {
+					userRepos, res, err := githubClient.Repositories.ListByUser(ctx, slug, opts)
+					if err != nil {
+						panic(err)
+					}
+
+					for _, repo := range userRepos {
+						addRepo(slug, repo)
+					}
+
+					if res.NextPage == 0 {
+						break
+					}
+
+					opts.Page = res.NextPage
+				}
+			}
+
+			break
+		}
+
 		opts := &github.RepositoryListByAuthenticatedUserOptions{PerPage: 100}
 		for {
 			myRepos, res, err := githubClient.Repositories.ListByAuthenticatedUser(ctx, opts)
@@ -415,30 +488,7 @@ func main() {
 			}
 
 			for _, repo := range myRepos {
-				username := repo.GetOwner().GetLogin()
-
-				if _, ok := allowedOwners[strings.ToLower(username)]; !ok {
-					continue
-				}
-
-				if repo.GetPrivate() && *excludePrivate {
-					log.Info("Skipped private repo", "fullName", repo.GetFullName())
-
-					continue
-				}
-
-				if repo.GetArchived() && *excludeArchived {
-					log.Info("Skipped archived repo", "fullName", repo.GetFullName())
-
-					continue
-				}
-
-				log.Debug("Got repo for organization", "organization", username, "fullName", repo.GetFullName(), "cloneURL", repo.GetCloneURL())
-
-				repos = append(repos, repoInfo{
-					filePath: filepath.Join(dstRoot, username, repo.GetName()),
-					cloneURL: repo.GetCloneURL(),
-				})
+				addRepo(repo.GetOwner().GetLogin(), repo)
 			}
 
 			if res.NextPage == 0 {
@@ -448,6 +498,31 @@ func main() {
 			opts.Page = res.NextPage
 		}
 	case forgeTypeForgejo:
+		addRepo := func(owner string, repo *forgejo.Repository) {
+			if _, ok := allowedOwners[strings.ToLower(owner)]; !ok {
+				return
+			}
+
+			if repo.Private && *excludePrivate {
+				log.Info("Skipped private repo", "fullName", repo.FullName)
+
+				return
+			}
+
+			if repo.Archived && *excludeArchived {
+				log.Info("Skipped archived repo", "fullName", repo.FullName)
+
+				return
+			}
+
+			log.Debug("Got repo for organization", "organization", owner, "fullName", repo.FullName, "cloneURL", repo.CloneURL)
+
+			repos = append(repos, repoInfo{
+				filePath: filepath.Join(dstRoot, owner, repo.Name),
+				cloneURL: repo.CloneURL,
+			})
+		}
+
 		for _, slug := range slugs {
 			opts := forgejo.ListReposOptions{PageSize: 100}
 			for {
@@ -457,24 +532,7 @@ func main() {
 				}
 
 				for _, repo := range userRepos {
-					if repo.Private && *excludePrivate {
-						log.Info("Skipped private repo", "fullName", repo.FullName)
-
-						continue
-					}
-
-					if repo.Archived && *excludeArchived {
-						log.Info("Skipped archived repo", "fullName", repo.FullName)
-
-						continue
-					}
-
-					log.Debug("Got repo for organization", "organization", slug, "fullName", repo.FullName, "cloneURL", repo.CloneURL)
-
-					repos = append(repos, repoInfo{
-						filePath: filepath.Join(dstRoot, slug, repo.Name),
-						cloneURL: repo.CloneURL,
-					})
+					addRepo(slug, repo)
 				}
 
 				if res == nil || res.NextPage == 0 {
