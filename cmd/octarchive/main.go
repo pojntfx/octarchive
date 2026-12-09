@@ -326,6 +326,14 @@ func main() {
 
 	log.Debug("Got user", "user", login)
 
+	var auth transport.AuthMethod
+	if strings.TrimSpace(*token) != "" {
+		auth = &gtransport.BasicAuth{
+			Username: login,
+			Password: *token,
+		}
+	}
+
 	if *orgs && forgeType(*forgeKind) == forgeTypeTangled {
 		panic("--orgs is not supported for tangled")
 	}
@@ -607,11 +615,8 @@ func main() {
 
 					return nil
 				}(),
-				URL: repo.cloneURL,
-				Auth: &gtransport.BasicAuth{
-					Username: login,
-					Password: *token,
-				},
+				URL:  repo.cloneURL,
+				Auth: auth,
 			}
 
 			if *shallow {
