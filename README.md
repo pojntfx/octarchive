@@ -68,6 +68,12 @@ First, export your GitHub/Forgejo API token like so:
 $ export FORGE_TOKEN='mygithubtoken'
 ```
 
+On some forges a token can raise the limit. If you do not have one, you can alternatively export a handle. Octarchive then reads that account's public repos and public org memberships:
+
+```shell
+$ export FORGE_HANDLE='myhandle'
+```
+
 If you're using Forgejo (e.g. Codeberg), also export your API endpoint and forge type like so:
 
 ```shell
@@ -75,7 +81,7 @@ $ export FORGE_API='https://codeberg.org/api/v1/'
 $ export FORGE_TYPE='forgejo'
 ```
 
-If you're using Tangled, export the forge type and your handle instead like so:
+If you're using Tangled, also export your API endpoint, forge type and handle like so:
 
 ```shell
 $ export FORGE_API='https://api.tangled.org/'
