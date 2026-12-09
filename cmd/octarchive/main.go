@@ -354,10 +354,6 @@ func main() {
 		panic("--orgs is not supported for tangled")
 	}
 
-	if *orgs && tokenless {
-		panic("--orgs requires a token")
-	}
-
 	if tokenless && forgeType(*forgeKind) != forgeTypeTangled {
 		log.Warn("No token, so only public repos are cloned")
 	}
@@ -368,9 +364,14 @@ func main() {
 	if *orgs {
 		switch forgeType(*forgeKind) {
 		case forgeTypeGitHub:
+			owner := ""
+			if tokenless {
+				owner = *handle
+			}
+
 			opts := &github.ListOptions{PerPage: 100}
 			for {
-				organizations, res, err := githubClient.Organizations.List(ctx, "", opts)
+				organizations, res, err := githubClient.Organizations.List(ctx, owner, opts)
 				if err != nil {
 					panic(err)
 				}
@@ -388,7 +389,16 @@ func main() {
 		case forgeTypeForgejo:
 			opts := forgejo.ListOrgsOptions{PageSize: 100}
 			for {
-				organizations, res, err := forgejoClient.ListMyOrgs(opts)
+				var (
+					organizations []*forgejo.Organization
+					res           *forgejo.Response
+				)
+
+				if tokenless {
+					organizations, res, err = forgejoClient.ListUserOrgs(*handle, opts)
+				} else {
+					organizations, res, err = forgejoClient.ListMyOrgs(opts)
+				}
 				if err != nil {
 					panic(err)
 				}
